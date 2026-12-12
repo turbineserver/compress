@@ -1,0 +1,296 @@
+module tests
+
+// The policy around a plain handler: the `Accept-Encoding` negotiation, q-values, `identity`, `*`
+// and unknown codings; the `406` for a request accepting nothing the server sends; the responses
+// left as they are and why; the threshold, the types and a custom predicate; the headers a
+// compressed response is given, `Vary` merged; every level; the request bodies decompressed and
+// the ones refused; and the policies that trap.
+import avin.compress.{Gzip, Zlib, compress as packed, decompress, gzip}
+import avin.net.http.{Response, ServerRequest}
+import avin.threads.Atomic
+import dev.turbineserver.compress.{compress, compressibleType, Compression}
+import dev.turbineserver.turbine.Middleware
+
+@test("Accept-Encoding is read with its q-values, `*`, `identity` and case, gzip winning a tie")
+negotiation()
+  val table: Vector[(Option[string], string)] = [
+    (None, "200 none Accept-Encoding true"),
+    (Some(""), "200 none Accept-Encoding true"),
+    (Some("gzip"), "200 gzip Accept-Encoding true"),
+    (Some("x-gzip"), "200 gzip Accept-Encoding true"),
+    (Some("GZIP"), "200 gzip Accept-Encoding true"),
+    (Some("deflate"), "200 deflate Accept-Encoding true"),
+    (Some("gzip, deflate"), "200 gzip Accept-Encoding true"),
+    (Some("deflate, gzip"), "200 gzip Accept-Encoding true"),
+    (Some("deflate, gzip;q=0.5"), "200 deflate Accept-Encoding true"),
+    (Some("gzip;q=0"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=0.0, deflate;q=0.001"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=0.0, deflate;q=0.001, identity;q=0"), "200 deflate Accept-Encoding true"),
+    (Some("*"), "200 gzip Accept-Encoding true"),
+    (Some("*;q=0.1"), "200 gzip Accept-Encoding true"),
+    (Some("br"), "200 none Accept-Encoding true"),
+    (Some("br, zstd"), "200 none Accept-Encoding true"),
+    (Some("br, *;q=0.2"), "200 gzip Accept-Encoding true"),
+    // An unknown coding preferred is passed over; a known one below identity's 1 is not chosen.
+    (Some("br;q=1, deflate;q=0.5"), "200 none Accept-Encoding true"),
+    (Some("br;q=1, deflate;q=0.5, identity;q=0.4"), "200 deflate Accept-Encoding true"),
+    (Some("gzip;q=0.5, identity;q=0.8"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=0.8, identity;q=0.8"), "200 gzip Accept-Encoding true"),
+    (Some("identity"), "200 none Accept-Encoding true"),
+    (Some("identity;q=0, gzip"), "200 gzip Accept-Encoding true"),
+    (Some("*;q=0, deflate"), "200 deflate Accept-Encoding true"),
+    (Some(" gzip ; q=1 "), "200 gzip Accept-Encoding true"),
+    (Some("gzip; Q=1.000"), "200 gzip Accept-Encoding true"),
+    (Some("gzip;q=0.999"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=0.999, identity;q=0.998"), "200 gzip Accept-Encoding true"),
+    // Malformed q-values drop their entry.
+    (Some("gzip;q=1.5"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=0.0001"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=2"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=-1"), "200 none Accept-Encoding true"),
+    (Some("gzip;q=."), "200 none Accept-Encoding true"),
+    (Some("gzip;q="), "200 none Accept-Encoding true"),
+    (Some("gzip;q=1.001"), "200 none Accept-Encoding true"),
+    (Some(",,gzip,,"), "200 gzip Accept-Encoding true"),
+    (Some("gzip;level=1"), "200 gzip Accept-Encoding true")
+  ]
+  for (accept, expected) in table
+    assertEq(s"$accept: ${negotiated(accept)}", s"$accept: $expected")
+
+@test("a request that refuses identity and accepts no coding the server has is answered 406 before the handler")
+unacceptable()
+  for accept in [
+    "identity;q=0",
+    "*;q=0",
+    "br, identity;q=0",
+    "gzip;q=0, deflate;q=0, identity;q=0",
+    "*;q=0, identity;q=0"
+  ]
+    val called = Atomic(false)
+    val h = compress()(_ ->
+      called.store(true)
+      Response.text(200, big))
+    val r = h(accepting(accept))
+    assertEq(s"$accept: ${r.status} ${r.header("Vary")} ${called.load()}", s"$accept: 406 Some(Accept-Encoding) false")
+  // `*;q=0` with identity named is not a refusal of identity.
+  assertEq(negotiated(Some("*;q=0, identity")), "200 none Accept-Encoding true")
+
+@test("HEAD, 204, 206, 304, Content-Range, a Content-Encoding of its own and no-transform are left as they are")
+untouched()
+  assertEq(negotiated(Some("gzip"), method = "HEAD"), "200 none - true")
+  assertEq(negotiated(Some("gzip"), () -> Response.empty(204)), "204 none - false")
+  assertEq(negotiated(Some("gzip"), () -> Response.text(304, big)), "304 none - true")
+  assertEq(negotiated(Some("gzip"), () -> Response.text(206, big)), "206 none - true")
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.text(200, big).withHeader("Content-Range", "bytes 0-9/100")),
+    "200 none - true"
+  )
+  val bytes = gzip(big.utf8)
+  val passed = compress()(_ ->
+    Response.bytes(200, gzip(big.utf8), "text/plain").withHeader("Content-Encoding", "gzip"))(accepting("gzip"))
+  assertEq(passed.body.length, bytes.length)
+  assertEq(passed.header("Vary"), None)
+  assertEq(passed.header("Content-Encoding"), Some("gzip"))
+  // A response the handler marked `identity` names a coding of its own too, and is left as it is.
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.text(200, big).withHeader("Content-Encoding", "identity")),
+    "200 identity - true"
+  )
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.text(200, big).withHeader("Cache-Control", "public, No-Transform")),
+    "200 none - true"
+  )
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.text(200, big).withHeader("Cache-Control", "no-cache")),
+    "200 gzip Accept-Encoding true"
+  )
+  // Other statuses with a body are compressed: errors and redirects as much as successes.
+  assertEq(negotiated(Some("gzip"), () -> Response.text(500, big)), "500 gzip Accept-Encoding true")
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.text(302, big).withHeader("Location", "/")),
+    "302 gzip Accept-Encoding true"
+  )
+
+@test("bodies under minBytes and already-compressed types are left alone, unless identity is refused")
+smallAndIncompressible()
+  assertEq(negotiated(Some("gzip"), () -> Response.text(200, "short")), "200 none - false")
+  val exact = compress(Compression(minBytes = 2400))(_ -> Response.text(200, big))(accepting("gzip"))
+  assertEq(summary(exact), "200 gzip Accept-Encoding true")
+  val under = compress(Compression(minBytes = 2401))(_ -> Response.text(200, big))(accepting("gzip"))
+  assertEq(summary(under), "200 none - true")
+  val everything = compress(Compression(minBytes = 0))(_ -> Response.text(200, "x"))(accepting("gzip"))
+  assertEq(everything.header("Vary"), Some("Accept-Encoding"))
+  assertEq(negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "image/png")), "200 none - true")
+  assertEq(negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "IMAGE/JPEG; q=1")), "200 none - true")
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "image/svg+xml")),
+    "200 gzip Accept-Encoding true"
+  )
+  assertEq(negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "video/mp4")), "200 none - true")
+  assertEq(negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "application/zip")), "200 none - true")
+  assertEq(
+    negotiated(Some("gzip"), () -> Response.bytes(200, big.utf8, "application/json")),
+    "200 gzip Accept-Encoding true"
+  )
+  // Refusing identity compresses whatever the size or type.
+  assertEq(
+    negotiated(Some("gzip, identity;q=0"), () -> Response.bytes(200, big.utf8, "image/png")),
+    "200 gzip Accept-Encoding true"
+  )
+  val tiny = compress()(_ -> Response.text(200, "x"))(accepting("gzip, identity;q=0"))
+  assertEq(tiny.header("Content-Encoding"), Some("gzip"))
+  assertEq(textOfBytes(orFail(decompress(tiny.body, Gzip))), "x")
+  // A body that compressing does not shrink is sent as it was, still varying.
+  val sent = compress()(_ -> Response.bytes(200, noise(65536), "text/plain"))(accepting("gzip"))
+  assertEq(sent.header("Content-Encoding"), None)
+  assertEq(sent.header("Vary"), Some("Accept-Encoding"))
+  assertEq(sent.body.length, 65536)
+  // A custom predicate decides the types.
+  val onlyText = Compression(compressible = t -> t.startsWith("text/"))
+  assertEq(summary(compress(onlyText)(_ -> Response.json(200, big))(accepting("gzip"))), "200 none - true")
+  assertEq(onlyText.compresses("text/html"), true)
+  assertEq(onlyText.compresses("application/json"), false)
+  assertEq(Compression().compresses("application/json"), true)
+
+@test("the default types: compressed formats, media and opaque bytes are not worth compressing; text and the rest are")
+defaultTypes()
+  for t in [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/avif",
+    "video/webm",
+    "audio/ogg",
+    "font/woff2",
+    "font/woff",
+    "application/zip",
+    "application/gzip",
+    "application/zstd",
+    "application/pdf",
+    "application/octet-stream"
+  ]
+    assertEq(s"$t ${compressibleType(t)}", s"$t false")
+  for t in [
+    "",
+    "text/html",
+    "text/css",
+    "application/json",
+    "application/javascript",
+    "image/svg+xml",
+    "image/bmp",
+    "font/ttf",
+    "application/wasm",
+    "text/event-stream"
+  ]
+    assertEq(s"$t ${compressibleType(t)}", s"$t true")
+
+@test("a compressed response drops Content-Length, weakens a strong ETag, keeps a weak one, and merges Vary")
+headers()
+  val r = compress()(_ ->
+    Response.text(200, big)
+      .withHeader("Content-Length", "2400")
+      .withHeader("ETag", "\"v1\"")
+      .withHeader("Vary", "Origin"))(accepting("gzip"))
+  assertEq(r.header("Content-Length"), None)
+  assertEq(r.header("ETag"), Some("W/\"v1\""))
+  assertEq(r.headers.filter(h -> h.0 == "Vary"), [("Vary", "Origin, Accept-Encoding")])
+  assertEq(r.header("Content-Encoding"), Some("gzip"))
+  assertEq(r.header("Content-Type"), Some("text/plain; charset=utf-8"))
+  val weak = compress()(_ -> Response.text(200, big).withHeader("ETag", "W/\"v2\""))(accepting("gzip"))
+  assertEq(weak.header("ETag"), Some("W/\"v2\""))
+  val already = compress()(_ -> Response.text(200, big).withHeader("Vary", "accept-encoding"))(accepting("gzip"))
+  assertEq(already.headers.filter(h -> h.0 == "Vary"), [("Vary", "accept-encoding")])
+  val star = compress()(_ -> Response.text(200, big).withHeader("Vary", "*"))(accepting("gzip"))
+  assertEq(star.headers.filter(h -> h.0 == "Vary"), [("Vary", "*")])
+  // An uncompressed answer to the same request keeps its ETag strong.
+  val plain = compress()(
+    _ -> Response.text(200, big).withHeader("ETag", "\"v1\"")
+  )(asking(Vector.empty[(string, string)]()))
+  assertEq(plain.header("ETag"), Some("\"v1\""))
+
+@test("each level compresses, 0 storing; with a middleware outside adding `Vary`, both are named")
+levelsAndOuterVary()
+  for level in 0 ..< 10
+    val r = compress(Compression(level = level))(_ -> Response.text(200, big))(accepting("deflate"))
+    if level == 0
+      assertEq(r.header("Content-Encoding"), None)
+    else
+      assertEq(s"$level ${summary(r)}", s"$level 200 deflate Accept-Encoding true")
+  val origin: Middleware = h -> r -> h(r).withHeader("Vary", "Origin")
+  val both = origin(compress()(_ -> Response.text(200, big)))
+  val r = both(accepting("gzip"))
+  assertEq(r.headers.filter(h -> h.0 == "Vary").map(h -> h.1), ["Accept-Encoding", "Origin"])
+  assertEq(r.header("Content-Encoding"), Some("gzip"))
+
+@test("request bodies in gzip, x-gzip and deflate are decompressed; identity is dropped; others are 415")
+requestDecoding()
+  val bytes = gzip("posted text".utf8)
+  assertEq(
+    received([("Content-Encoding", "gzip"), ("Content-Length", s"${bytes.length}")], bytes),
+    "posted text|None|Some(11)"
+  )
+  assertEq(received([("Content-Encoding", "x-gzip")], bytes), "posted text|None|Some(11)")
+  assertEq(received([("Content-Encoding", " GZip ")], bytes), "posted text|None|Some(11)")
+  assertEq(received([("Content-Encoding", "deflate")], packed("posted text".utf8, Zlib)), "posted text|None|Some(11)")
+  assertEq(received([("Content-Encoding", "identity")], "as is".utf8), "as is|None|None")
+  assertEq(received([("Content-Encoding", "identity, gzip")], bytes), "posted text|None|Some(11)")
+  assertEq(received(Vector.empty[(string, string)](), "as is".utf8), "as is|None|None")
+  assertEq(received([("Content-Encoding", "br")], "x".utf8), "415 Some(gzip, deflate)")
+  assertEq(received([("Content-Encoding", "gzip, gzip")], gzip(bytes)), "415 Some(gzip, deflate)")
+  assertEq(
+    received([("Content-Encoding", "gzip"), ("Content-Encoding", "gzip")], gzip(bytes)),
+    "415 Some(gzip, deflate)"
+  )
+  assertEq(received([("Content-Encoding", "compress")], "x".utf8), "415 Some(gzip, deflate)")
+  // An empty body is passed on empty.
+  assertEq(received([("Content-Encoding", "gzip")], Array.empty[byte]()), "|None|None")
+  // Unicode survives.
+  assertEq(received([("Content-Encoding", "gzip")], gzip("ℵ₀ café 🎉".utf8)), "ℵ₀ café 🎉|None|Some(17)")
+  // With decodesRequests off, the handler sees the body as it came.
+  val raw = received([("Content-Encoding", "gzip")], bytes, Compression(decodesRequests = false))
+  assertEq(raw.endsWith("|Some(gzip)|None"), true)
+  // So does a `415` stay out of the way: an unknown coding reaches the handler.
+  assertEq(received([("Content-Encoding", "br")], "x".utf8, Compression(decodesRequests = false)), "x|Some(br)|None")
+
+@test("a corrupt or truncated request body is 400, one past maxDecodedBytes 413, and the handler is not called")
+requestRefusals()
+  val bytes = gzip(big.utf8)
+  assertEq(received([("Content-Encoding", "gzip")], bytes.slice(0, bytes.length - 4)), "400 None")
+  assertEq(received([("Content-Encoding", "gzip")], "not gzip at all".utf8), "400 None")
+  assertEq(received([("Content-Encoding", "deflate")], bytes), "400 None")
+  val bomb = gzip(Array.fill(5000000, byte(0)), 9)
+  assertEq(received([("Content-Encoding", "gzip")], bomb), "413 None")
+  assertEq(received([("Content-Encoding", "gzip")], bytes, Compression(maxDecodedBytes = 2399)), "413 None")
+  assertEq(
+    received([("Content-Encoding", "gzip")], bytes, Compression(maxDecodedBytes = 2400)).startsWith("hello world"),
+    true
+  )
+  val called = Atomic(false)
+  val h = compress()(_ ->
+    called.store(true)
+    Response.text(200, "reached"))
+  assertEq(h(ServerRequest("POST", "/", [("Content-Encoding", "gzip")], bomb)).status, 413)
+  assertEq(called.load(), false)
+
+@test("a policy's options are kept, the limits at zero allowed")
+options()
+  val c = Compression(level = 0, minBytes = 0, maxDecodedBytes = 0, decodesRequests = false)
+  assertEq(s"${c.level} ${c.minBytes} ${c.maxDecodedBytes} ${c.decodesRequests}", "0 0 0 false")
+  val d = Compression()
+  assertEq(s"${d.level} ${d.minBytes} ${d.maxDecodedBytes} ${d.decodesRequests}", "6 1024 1048576 true")
+
+@test(should_trap: "a compression level of 10: it is 0 to 9")
+levelTrap()
+  _ = Compression(level = 10)
+
+@test(should_trap: "a compression level of -1: it is 0 to 9")
+negativeLevelTrap()
+  _ = Compression(level = -1)
+
+@test(should_trap: "a compression threshold of -1 bytes: it is at least zero")
+thresholdTrap()
+  _ = Compression(minBytes = -1)
+
+@test(should_trap: "a decompression limit of -1 bytes: it is at least zero")
+limitTrap()
+  _ = Compression(maxDecodedBytes = -1)

@@ -1,0 +1,180 @@
+module tests
+
+// What the tests share: a body worth compressing, bytes that do not compress, requests asking for a
+// coding, a line saying how a response is coded, a line saying what a handler behind the middleware
+// received, and the raw exchanges with a server that show its replies byte for byte.
+import avin.compress.{Gzip, Zlib, decompress}
+import avin.io.{IoError, Reader}
+import avin.net.{TcpServer, TcpStream}
+import avin.net.http.{Handler, Response, ServerRequest}
+import avin.threads.Atomic
+import avin.time
+import dev.turbineserver.compress.{compress, Compression}
+
+// How many requests reached a handler.
+class Counter(): Sendable
+  val seen = Atomic(0)
+
+// A handler answering 200 with `text`, counting each request on `counter`.
+countingText(counter: Counter, text: string) -> Handler = _ ->
+  counter.seen.add(1)
+  Response.text(200, text)
+
+// The value of `r`, which the test expects to succeed; its error stops the test.
+orFail[T, E: Error](r: Result[T, E]) -> T = r match
+  Ok(v) -> v
+  Err(e) -> fail(e.message)
+
+// `bytes` read as UTF-8.
+textOfBytes(bytes: Array[byte]) -> string = string.fromUtf8Lossy(bytes)
+
+// A body worth compressing: 2,400 bytes of text.
+val big: string = "hello world ".repeat(200)
+
+// `n` bytes of a fixed pseudo-random sequence, which compressing does not shrink.
+noise(n: int) -> Array[byte]
+  val out = Buffer[byte]()
+  var x: long = 2463534242
+  for _ in 0 ..< n
+    x = x ^ ((x << 13) & 4294967295)
+    x = x ^ (x >> 17)
+    x = x ^ ((x << 5) & 4294967295)
+    out.addOne(byte(int(x & 255)))
+  out.toArray()
+
+// A request for `target` sending `headers`.
+asking(headers: Vector[(string, string)], method: string = "GET", target: string = "/") -> ServerRequest =
+  ServerRequest(method, target, headers)
+
+// A `GET` for `target` sending `Accept-Encoding: accept`.
+accepting(accept: string, target: string = "/") -> ServerRequest = asking(
+  [("Accept-Encoding", accept)],
+  target = target
+)
+
+// The body of `response` decompressed as its `Content-Encoding` says, as text.
+decodedText(response: Response) -> string = response.header("Content-Encoding") match
+  Some("gzip") -> decompress(response.body, Gzip).map(textOfBytes).getOrElse("<corrupt>")
+  Some("deflate") -> decompress(response.body, Zlib).map(textOfBytes).getOrElse("<corrupt>")
+  _ -> response.text
+
+// What `response` says about its coding: the status, the `Content-Encoding`, or `none`, then its
+// `Vary`, or `-`, and whether its body decompresses to `big`.
+summary(response: Response) -> string
+  val coding = response.header("Content-Encoding").getOrElse("none")
+  val vary = response.header("Vary").getOrElse("-")
+  s"${response.status} $coding $vary ${decodedText(response) == big}"
+
+// The summary of the response `compress()` makes of `answer` for a request sending
+// `Accept-Encoding: accept` (none where `accept` is `None`).
+negotiated(
+    accept: Option[string],
+    answer: @sendable () -> Response = () -> Response.text(200, big),
+    method: string = "GET"
+) -> string
+  val headers = accept match
+    Some(a) -> [("Accept-Encoding", a)]
+    None -> Vector.empty[(string, string)]()
+  summary(compress()(_ -> answer())(asking(headers, method)))
+
+// What the handler behind `compress(policy)` sees of a request sending `body` with `headers`: its
+// body as text, its `Content-Encoding` and `Content-Length`; or the status the middleware answered
+// and the `Accept-Encoding` it gave.
+received(headers: Vector[(string, string)], body: Array[byte], policy: Compression = Compression()) -> string
+  val h = compress(policy)(
+    r -> Response.text(200, s"${r.text}|${r.header("Content-Encoding")}|${r.header("Content-Length")}")
+  )
+  val answer = h(ServerRequest("POST", "/", headers, body))
+  if answer.status == 200 then answer.text else s"${answer.status} ${answer.header("Accept-Encoding")}"
+
+// Everything the server sends on `c` until it closes.
+rest(c: TcpStream) -> Array[byte]
+  val out = Buffer[byte]()
+  loop
+    c.read(65536) match
+      Ok(got) ->
+        if got.length == 0 then break
+        out.addAll(got)
+      Err(_) -> break
+  out.toArray()
+
+// Sends `head` and then `body` to `server`, and answers all it sends back before it closes.
+exchange(server: TcpServer, head: string, body: Array[byte] = Array.empty[byte]()) -> Array[byte]
+  val c = orFail(TcpStream.connect("127.0.0.1", server.port()))
+  orFail(c.setTimeout(time.seconds(5)))
+  orFail(c.write(head.utf8))
+  if body.length > 0 then orFail(c.write(body))
+  rest(c)
+
+// Where the head of a reply ends: the index just past its empty line.
+headEnd(reply: Array[byte], from: int = 0) -> int
+  for i in from ..< reply.length - 3
+    if reply(i) == byte(13) && reply(i + 1) == byte(10) && reply(i + 2) == byte(13) && reply(i + 3) == byte(10)
+      return i + 4
+  fail("no end of the head")
+
+// The head of the reply beginning at `from`, its line ends written `|`.
+headOf(reply: Array[byte], from: int = 0) -> string = textOfBytes(
+  reply.slice(from, headEnd(reply, from))
+).replace("\r\n", "|")
+
+// The body of a reply that is not chunked, as text.
+bodyOf(reply: Array[byte]) -> string = textOfBytes(reply.slice(headEnd(reply), reply.length))
+
+// The chunks of a chunked body beginning at `at`, and where the body ends.
+chunksOf(reply: Array[byte], at: int) -> (Vector[Array[byte]], int)
+  val out = Buffer[Array[byte]]()
+  var i = at
+  loop
+    var size = 0
+    while reply(i) != byte(13)
+      val c = int(reply(i))
+      size = size * 16 + (if c >= int('a') then c - int('a') + 10 else c - int('0'))
+      i += 1
+    i += 2
+    if size == 0 then return (out.toVector, i + 2)
+    out.addOne(reply.slice(i, i + size))
+    i += size + 2
+  (out.toVector, i)
+
+// `parts` one after another.
+joinedAll(parts: Vector[Array[byte]]) -> Array[byte]
+  val out = Buffer[byte]()
+  for p in parts do out.addAll(p)
+  out.toArray()
+
+// The head of a `GET` for `target` closing its connection, with the header lines `extra`.
+getHead(
+    target: string,
+    extra: string = ""
+) -> string = s"GET $target HTTP/1.1\r\nHost: t\r\nConnection: close\r\n$extra\r\n"
+
+// The head of a `POST` of `body` to `target` closing its connection, with the header lines `extra`.
+postHead(target: string, body: Array[byte], extra: string) -> string =
+  s"POST $target HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: ${body.length}\r\n$extra\r\n"
+
+// `n` in lower-case hexadecimal.
+hex(n: int) -> string
+  val digits = "0123456789abcdef"
+  if n < 16 then digits.slice(n, n + 1) else hex(n / 16) + digits.slice(n % 16, n % 16 + 1)
+
+// `body` as chunks of `size` bytes and the empty one that ends them.
+chunked(body: Array[byte], size: int) -> Array[byte]
+  val out = Buffer[byte]()
+  var at = 0
+  while at < body.length
+    val end = if body.length - at > size then at + size else body.length
+    out.addAll(s"${hex(end - at)}\r\n".utf8)
+    out.addAll(body.slice(at, end))
+    out.addAll("\r\n".utf8)
+    at = end
+  out.addAll("0\r\n\r\n".utf8)
+  out.toArray()
+
+// A reader of one array, then its end.
+class Once(private val bytes: Array[byte]): Reader
+  private var given = false
+  override read(max: int) -> Result[Array[byte], IoError]
+    if given then return Ok(Array.empty[byte]())
+    given = true
+    Ok(bytes)
