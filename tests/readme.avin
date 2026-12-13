@@ -5,9 +5,9 @@ module tests
 // untouched; the same router built; the policy's rules and traps; and the scoping rules.
 import avin.compress.gzip
 import avin.net.http
-import avin.net.http.{ErrorPage, Request, Response, ServerRequest}
+import avin.net.http.{Request, Response, ServerRequest}
 import dev.turbineserver.compress.{compress, compressibleType, Compression}
-import dev.turbineserver.turbine.{get, post, router, RouteTable, scope, use}
+import dev.turbineserver.turbine.{ErrorFormat, get, post, router, RouteTable, scope, use}
 
 readmeReport(r: ServerRequest) -> Response = Response.json(200, "[" + "1, ".repeat(400) + "1]")
 
@@ -93,13 +93,13 @@ readmeLevelTrap()
 
 @test("the README's scoping rule: under a router mounted at `/`, a `404` is covered from the root")
 readmeMountedAtRoot()
-  val errors: ErrorPage = status -> Response.text(status, big)
+  val errors: ErrorFormat = (e, _) -> Response.text(e.status, big)
   val api = router().use(compress()).get("/report", readmeReport)
   val partly = router().get("/health", _ -> Response.text(200, "ok")).mount("/", api)
-  val missed = partly.compile(errors).ok.get.handle(accepting("gzip", "/reportz"))
+  val missed = partly.errorFormat(errors).compile().ok.get.handle(accepting("gzip", "/reportz"))
   assertEq(summary(missed), "404 none - true")
   val whole = router().use(compress()).get("/health", _ -> Response.text(200, "ok")).mount(
     "/",
     router().get("/report", readmeReport)
   )
-  assertEq(summary(whole.compile(errors).ok.get.handle(accepting("gzip", "/reportz"))), "404 gzip Accept-Encoding true")
+  assertEq(summary(whole.errorFormat(errors).compile().ok.get.handle(accepting("gzip", "/reportz"))), "404 gzip Accept-Encoding true")

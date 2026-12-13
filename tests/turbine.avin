@@ -11,10 +11,10 @@ module tests
 import avin.compress.{Decoder, Gzip, Zlib, compress as packed, decompress, gunzip, gzip}
 import avin.net.TcpServer
 import avin.net.http
-import avin.net.http.{ErrorPage, Handler, Request, Response, ServerRequest}
+import avin.net.http.{Handler, Request, Response, ServerRequest}
 import avin.time
 import dev.turbineserver.compress.compress
-import dev.turbineserver.turbine.{get, mount, post, put, router, Router, RouteTable, scope, use}
+import dev.turbineserver.turbine.{ErrorFormat, get, mount, plainErrors, post, put, router, Router, RouteTable, scope, use}
 
 // A handler answering 200 with `big`, counting each request on `counter`.
 counted(counter: Counter) -> Handler = countingText(counter, big)
@@ -43,13 +43,13 @@ builtApp(counter: Counter) -> Router = router()
     )
   )
 
-// The table `r` compiles to, with the error page `errors`, trapping where it does not compile.
-compiled(r: Router, errors: ErrorPage = http.plainError) -> RouteTable = r.compile(errors) match
+// The table `r` compiles to, with the error format `errors`, trapping where it does not compile.
+compiled(r: Router, errors: ErrorFormat = plainErrors) -> RouteTable = r.errorFormat(errors).compile() match
   Ok(table) -> table
   Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
 
-// An error page whose every page is large enough to be compressed: `big`.
-val largeErrors: ErrorPage = status -> Response.text(status, big)
+// An error format whose every page is large enough to be compressed: `big`.
+val largeErrors: ErrorFormat = (e, _) -> Response.text(e.status, big)
 
 // What the app's table answers inside `/api`, for an app declared either way.
 coveredAnswers(app: (Counter) -> Router)

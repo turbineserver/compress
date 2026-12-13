@@ -1,5 +1,5 @@
-package { name = "compress", version = "0.0.2", description = "Response compression for turbine: a middleware that compresses a router's responses in gzip or deflate for the clients that accept it, and decompresses the request bodies clients compressed" }
+package { name = "compress", version = "0.0.3", description = "Response compression for turbine: a middleware that compresses a router's responses in gzip or deflate for the clients that accept it, and decompresses the request bodies clients compressed" }
 
 dependencies {
-  turbine { git = "github.com/turbineserver/turbine", version = "0.0.5" }
+  turbine { git = "github.com/turbineserver/turbine", version = "0.0.7" }
 }
