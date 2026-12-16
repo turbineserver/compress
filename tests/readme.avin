@@ -102,4 +102,7 @@ readmeMountedAtRoot()
     "/",
     router().get("/report", readmeReport)
   )
-  assertEq(summary(whole.errorFormat(errors).compile().ok.get.handle(accepting("gzip", "/reportz"))), "404 gzip Accept-Encoding true")
+  assertEq(
+    summary(whole.errorFormat(errors).compile().ok.get.handle(accepting("gzip", "/reportz"))),
+    "404 gzip Accept-Encoding true"
+  )

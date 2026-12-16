@@ -14,7 +14,10 @@ import avin.net.http
 import avin.net.http.{Handler, Request, Response, ServerRequest}
 import avin.time
 import dev.turbineserver.compress.compress
-import dev.turbineserver.turbine.{ErrorFormat, get, mount, plainErrors, post, put, router, Router, RouteTable, scope, use}
+
+import dev.turbineserver.turbine.{
+  ErrorFormat, get, mount, plainErrors, post, put, router, Router, RouteTable, scope, use
+}
 
 // A handler answering 200 with `big`, counting each request on `counter`.
 counted(counter: Counter) -> Handler = countingText(counter, big)
