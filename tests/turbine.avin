@@ -13,7 +13,7 @@ import avin.net.TcpServer
 import avin.net.http
 import avin.net.http.{Handler, Request, Response, ServerRequest}
 import avin.time
-import dev.turbineserver.compress.compress
+import dev.turbineserver.compress.{compress, Compression}
 
 import dev.turbineserver.turbine.{
   ErrorFormat, get, mount, plainErrors, post, put, router, Router, RouteTable, scope, use
@@ -56,6 +56,37 @@ compiled(
 
 // An error format whose every page is large enough to be compressed: `big`.
 val largeErrors: ErrorFormat = (e, _) -> Response.text(e.status, big)
+
+@test("every refusal is rendered by the router's error format, the reason its detail, headers kept")
+refusalsThroughErrorFormat()
+  val format: ErrorFormat = (e, _) -> Response.text(e.status, s"error ${e.status}: ${e.detail}")
+  val table = compiled(
+    router().mount(
+      "/api",
+      router().use(compress(Compression(maxDecodedBytes = 3))).post("/echo", echoed),
+    ),
+    format,
+  )
+  refused(headers: Vector[(string, string)], body: Array[byte]) -> string
+    val r = table.handle(ServerRequest("POST", "/api/echo", headers, body))
+    s"${r.header("Vary")} ${r.header("Accept-Encoding")} ${r.text}"
+  assertEq(
+    refused([("Accept-Encoding", "identity;q=0")], "x".utf8),
+    "Some(Accept-Encoding) None error 406: the request accepts neither gzip nor deflate, and refuses an uncompressed response",
+  )
+  // The client's text reaches the format as it was sent, for the format to escape.
+  assertEq(
+    refused([("Content-Encoding", "<b>")], "x".utf8),
+    "None Some(gzip, deflate) error 415: the content coding `<b>` is not supported",
+  )
+  assertEq(
+    refused([("Content-Encoding", "gzip")], "junk".utf8),
+    "None None error 400: the body does not decompress",
+  )
+  assertEq(
+    refused([("Content-Encoding", "gzip")], gzip("posted".utf8)),
+    "None None error 413: the decompressed body is over the limit of 3 bytes",
+  )
 
 // What the app's table answers inside `/api`, for an app declared either way.
 coveredAnswers(app: (Counter) -> Router)
@@ -290,9 +321,14 @@ servedBuffered()
     )),
     "HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 2400|Connection: close||",
   )
+  val unacceptable = exchange(server, getHead("/api/big", "Accept-Encoding: identity;q=0\r\n"))
   assertEq(
-    headOf(exchange(server, getHead("/api/big", "Accept-Encoding: identity;q=0\r\n"))),
-    "HTTP/1.1 406 Not Acceptable|Content-Type: text/plain; charset=utf-8|Vary: Accept-Encoding|Content-Length: 15|Connection: close||",
+    headOf(unacceptable),
+    "HTTP/1.1 406 Not Acceptable|Content-Type: text/plain; charset=utf-8|Vary: Accept-Encoding|Content-Length: 83|Connection: close||",
+  )
+  assertEq(
+    bodyOf(unacceptable),
+    "the request accepts neither gzip nor deflate, and refuses an uncompressed response\n",
   )
   assertEq(
     headOf(exchange(server, getHead("/api/nothing", "Accept-Encoding: gzip\r\n"))),
@@ -366,15 +402,29 @@ servedRequests()
     Zlib,
   )).withHeader("Content-Encoding", "deflate")))
   assertEq(viaRequest.text, "None by the client")
+  val unknown = exchange(server, postHead("/api/echo", posted, "Content-Encoding: br\r\n"), posted)
   assertEq(
-    headOf(exchange(server, postHead("/api/echo", posted, "Content-Encoding: br\r\n"), posted)),
-    "HTTP/1.1 415 Unsupported Media Type|Content-Type: text/plain; charset=utf-8|Accept-Encoding: gzip, deflate|Content-Length: 23|Connection: close||",
+    headOf(unknown),
+    "HTTP/1.1 415 Unsupported Media Type|Content-Type: text/plain; charset=utf-8|Accept-Encoding: gzip, deflate|Content-Length: 41|Connection: close||",
   )
+  assertEq(bodyOf(unknown), "the content coding `br` is not supported\n")
   val cutHead = posted.slice(0, 10)
+  val cutShort =
+    exchange(server, postHead("/api/echo", cutHead, "Content-Encoding: gzip\r\n"), cutHead)
   assertEq(
-    headOf(exchange(server, postHead("/api/echo", cutHead, "Content-Encoding: gzip\r\n"), cutHead)),
-    "HTTP/1.1 400 Bad Request|Content-Type: text/plain; charset=utf-8|Content-Length: 12|Connection: close||",
+    headOf(cutShort),
+    "HTTP/1.1 400 Bad Request|Content-Type: text/plain; charset=utf-8|Content-Length: 29|Connection: close||",
   )
+  assertEq(bodyOf(cutShort), "the body does not decompress\n")
+  // A buffered body past the policy's limit: the same words as a streamed one past the handler's.
+  val huge = gzip(Array.fill(2000000, byte(0)), 9)
+  val overLimit =
+    exchange(server, postHead("/api/echo", huge, "Content-Encoding: gzip\r\n"), huge)
+  assertEq(
+    headOf(overLimit),
+    "HTTP/1.1 413 Content Too Large|Content-Type: text/plain; charset=utf-8|Content-Length: 57|Connection: close||",
+  )
+  assertEq(bodyOf(overLimit), "the decompressed body is over the limit of 1048576 bytes\n")
   // Streamed: chunked and by length, in pieces, decompressed as the handler reads, its limit
   // counting decompressed bytes.
   val data = "0123456789".repeat(1000).utf8

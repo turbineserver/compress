@@ -80,8 +80,8 @@ negotiated(
   summary(compress()(_ -> answer())(asking(headers, method)))
 
 // What the handler behind `compress(policy)` sees of a request sending `body` with `headers`: its
-// body as text, its `Content-Encoding` and `Content-Length`; or the status the middleware answered
-// and the `Accept-Encoding` it gave.
+// body as text, its `Content-Encoding` and `Content-Length`; or the status the middleware answered,
+// the `Accept-Encoding` it gave and the body.
 received(
     headers: Vector[(string, string)],
     body: Array[byte],
@@ -93,7 +93,7 @@ received(
   if answer.status == 200
     answer.text
   else
-    s"${answer.status} ${answer.header("Accept-Encoding")}"
+    s"${answer.status} ${answer.header("Accept-Encoding")} ${answer.text.trim}"
 
 // Everything the server sends on `c` until it closes.
 rest(c: TcpStream) -> Array[byte]

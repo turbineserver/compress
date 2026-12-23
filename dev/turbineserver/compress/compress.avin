@@ -17,8 +17,8 @@ import avin.compress.{
 }
 
 import avin.io.{ByteWriter, IoError}
-import avin.net.http.{Handler, Response, ServerRequest, StreamedBody, plainError}
-import dev.turbineserver.turbine.Middleware
+import avin.net.http.{Handler, Response, ServerRequest, StreamedBody}
+import dev.turbineserver.turbine.{errorResponse, Middleware, StatusError}
 
 // The compression policy of a server or a router's subtree, applied by `compress(policy)`.
 //
@@ -51,6 +51,11 @@ import dev.turbineserver.turbine.Middleware
 // not called. A streamed body is decompressed as the handler reads it, within the limit the handler
 // gives `bodyReader` (`ServerRequest.withBodyDecoded`). Any other coding, or more than one, is
 // answered `415` with `Accept-Encoding: gzip, deflate`. An empty body is passed on empty.
+//
+// **Refusals.** The `406`, `415`, `413` and `400` above are each a `StatusError` rendered by the
+// error format in scope for the request (`errorResponse`), its detail the reason, so that under
+// `plainErrors` the body says why. The reason of a `415` quotes the coding the client sent: a format
+// writing HTML or JSON escapes it, as it does any detail.
 //
 // A level outside 0 to 9, a `minBytes` below zero or a `maxDecodedBytes` below zero traps.
 class Compression(
@@ -103,7 +108,11 @@ private val incompressibleTypes: Vector[string] = [
 private answer(policy: Compression, next: Handler, request: ServerRequest) -> Response
   val choice = chosen(request.header("Accept-Encoding"))
   if choice is Unacceptable
-    return withVary(plainError(406), "Accept-Encoding")
+    val refusal = StatusError(
+      406,
+      "the request accepts neither gzip nor deflate, and refuses an uncompressed response",
+    )
+    return withVary(errorResponse(request, refusal), "Accept-Encoding")
   val inner = if policy.decodesRequests then decoded(policy, request) else Ok(request)
   inner match
     Ok(r) -> shaped(policy, request, next(r), choice)
@@ -119,7 +128,14 @@ private decoded(policy: Compression, request: ServerRequest) -> Result[ServerReq
   if codings.isEmpty then return Ok(plain)
   val format = if codings.length > 1 then None else formatOf(codings(0))
   format match
-    None -> Err(plainError(415).withHeader("Accept-Encoding", "gzip, deflate"))
+    None ->
+      val named = codings.mkString(", ")
+      val reason = if codings.length > 1
+        s"more than one content coding, `$named`, is not supported"
+      else
+        s"the content coding `$named` is not supported"
+      val refusal = StatusError(415, reason).withHeader("Accept-Encoding", "gzip, deflate")
+      Err(errorResponse(request, refusal))
     Some(f) ->
       if request.bodyStreamed
         return Ok(plain.withoutHeader("Content-Length").withBodyDecoded(f))
@@ -127,8 +143,11 @@ private decoded(policy: Compression, request: ServerRequest) -> Result[ServerReq
       decompress(request.body, f, policy.maxDecodedBytes) match
         Ok(bytes) ->
           Ok(plain.withHeaderReplaced("Content-Length", bytes.length.toString).withBody(bytes))
-        Err(CompressError.TooLarge(_)) -> Err(plainError(413))
-        Err(_) -> Err(plainError(400))
+        Err(CompressError.TooLarge(_)) ->
+          val reason =
+            s"the decompressed body is over the limit of ${policy.maxDecodedBytes} bytes"
+          Err(errorResponse(request, StatusError(413, reason)))
+        Err(_) -> Err(errorResponse(request, StatusError(400, "the body does not decompress")))
 
 // `response` compressed as `choice` says, where it may be.
 private shaped(

@@ -75,6 +75,10 @@ unacceptable()
       s"$accept: ${r.status} ${r.header("Vary")} ${called.load()}",
       s"$accept: 406 Some(Accept-Encoding) false",
     )
+    assertEq(
+      r.text,
+      "the request accepts neither gzip nor deflate, and refuses an uncompressed response\n",
+    )
   // `*;q=0` with identity named is not a refusal of identity.
   assertEq(negotiated(Some("*;q=0, identity")), "200 none Accept-Encoding true")
 
@@ -269,13 +273,19 @@ requestDecoding()
   assertEq(received([("Content-Encoding", "identity")], "as is".utf8), "as is|None|None")
   assertEq(received([("Content-Encoding", "identity, gzip")], bytes), "posted text|None|Some(11)")
   assertEq(received(Vector.empty[(string, string)](), "as is".utf8), "as is|None|None")
-  assertEq(received([("Content-Encoding", "br")], "x".utf8), "415 Some(gzip, deflate)")
-  assertEq(received([("Content-Encoding", "gzip, gzip")], gzip(bytes)), "415 Some(gzip, deflate)")
+  val unsupported = "415 Some(gzip, deflate) the content coding"
+  val several =
+    "415 Some(gzip, deflate) more than one content coding, `gzip, gzip`, is not supported"
+  assertEq(received([("Content-Encoding", "br")], "x".utf8), s"$unsupported `br` is not supported")
+  assertEq(received([("Content-Encoding", "gzip, gzip")], gzip(bytes)), several)
   assertEq(
     received([("Content-Encoding", "gzip"), ("Content-Encoding", "gzip")], gzip(bytes)),
-    "415 Some(gzip, deflate)",
+    several,
   )
-  assertEq(received([("Content-Encoding", "compress")], "x".utf8), "415 Some(gzip, deflate)")
+  assertEq(
+    received([("Content-Encoding", "compress")], "x".utf8),
+    s"$unsupported `compress` is not supported",
+  )
   // An empty body is passed on empty.
   assertEq(received([("Content-Encoding", "gzip")], Array.empty[byte]()), "|None|None")
   // Unicode survives.
@@ -295,14 +305,16 @@ requestDecoding()
 @test("a corrupt or truncated request body is 400, one past maxDecodedBytes 413, and the handler is not called")
 requestRefusals()
   val bytes = gzip(big.utf8)
-  assertEq(received([("Content-Encoding", "gzip")], bytes.slice(0, bytes.length - 4)), "400 None")
-  assertEq(received([("Content-Encoding", "gzip")], "not gzip at all".utf8), "400 None")
-  assertEq(received([("Content-Encoding", "deflate")], bytes), "400 None")
+  val corrupt = "400 None the body does not decompress"
+  val over = "413 None the decompressed body is over the limit of"
+  assertEq(received([("Content-Encoding", "gzip")], bytes.slice(0, bytes.length - 4)), corrupt)
+  assertEq(received([("Content-Encoding", "gzip")], "not gzip at all".utf8), corrupt)
+  assertEq(received([("Content-Encoding", "deflate")], bytes), corrupt)
   val bomb = gzip(Array.fill(5000000, byte(0)), 9)
-  assertEq(received([("Content-Encoding", "gzip")], bomb), "413 None")
+  assertEq(received([("Content-Encoding", "gzip")], bomb), s"$over 1048576 bytes")
   assertEq(
     received([("Content-Encoding", "gzip")], bytes, Compression(maxDecodedBytes = 2399)),
-    "413 None",
+    s"$over 2399 bytes",
   )
   assertEq(
     received(

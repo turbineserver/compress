@@ -91,9 +91,21 @@ once, and sent chunked, so server-sent events still arrive one by one.
 `maxDecodedBytes`, its `Content-Encoding` dropped and its `Content-Length` made the decompressed
 length; a corrupt or truncated one is answered `400`, one past the limit `413`, and the handler is not
 called. A streamed body is decompressed as the handler reads it, within the limit the handler gives
-`bodyReader`, and the server refuses one past that limit or corrupt, its reason for doing so the
-body of the response under `plainErrors`. `identity` is dropped; any other coding, or more than one, is answered `415` with
-`Accept-Encoding: gzip, deflate`.
+`bodyReader`, and the server refuses one past that limit or corrupt. `identity` is dropped; any other
+coding, or more than one, is answered `415` with `Accept-Encoding: gzip, deflate`.
+
+**Refusals.** Every refusal is rendered by the router's error format, its reason the error's detail,
+so under `plainErrors` the body says why:
+
+| Status | Body under `plainErrors` |
+|---|---|
+| `400` | `the body does not decompress` |
+| `406` | `the request accepts neither gzip nor deflate, and refuses an uncompressed response` |
+| `413` | `the decompressed body is over the limit of 1048576 bytes` |
+| `415` | ``the content coding `br` is not supported`` |
+| `415` | ``more than one content coding, `gzip, gzip`, is not supported`` |
+
+A `415` quotes what the client sent, so an error format that writes HTML or JSON escapes the detail.
 
 ## Where it applies
 
