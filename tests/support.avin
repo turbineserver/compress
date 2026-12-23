@@ -35,7 +35,7 @@ val big: string = "hello world ".repeat(200)
 noise(n: int) -> Array[byte]
   val out = Buffer[byte]()
   var x: long = 2463534242
-  for _ in 0 ..< n
+  for _ in 0..<n
     x = x ^ ((x << 13) & 4294967295)
     x = x ^ (x >> 17)
     x = x ^ ((x << 5) & 4294967295)
@@ -43,13 +43,17 @@ noise(n: int) -> Array[byte]
   out.toArray()
 
 // A request for `target` sending `headers`.
-asking(headers: Vector[(string, string)], method: string = "GET", target: string = "/") -> ServerRequest =
+asking(
+    headers: Vector[(string, string)],
+    method: string = "GET",
+    target: string = "/",
+) -> ServerRequest =
   ServerRequest(method, target, headers)
 
 // A `GET` for `target` sending `Accept-Encoding: accept`.
 accepting(accept: string, target: string = "/") -> ServerRequest = asking(
   [("Accept-Encoding", accept)],
-  target = target
+  target = target,
 )
 
 // The body of `response` decompressed as its `Content-Encoding` says, as text.
@@ -70,7 +74,7 @@ summary(response: Response) -> string
 negotiated(
     accept: Option[string],
     answer: @sendable () -> Response = () -> Response.text(200, big),
-    method: string = "GET"
+    method: string = "GET",
 ) -> string
   val headers = accept match
     Some(a) -> [("Accept-Encoding", a)]
@@ -80,9 +84,16 @@ negotiated(
 // What the handler behind `compress(policy)` sees of a request sending `body` with `headers`: its
 // body as text, its `Content-Encoding` and `Content-Length`; or the status the middleware answered
 // and the `Accept-Encoding` it gave.
-received(headers: Vector[(string, string)], body: Array[byte], policy: Compression = Compression()) -> string
+received(
+    headers: Vector[(string, string)],
+    body: Array[byte],
+    policy: Compression = Compression(),
+) -> string
   val h = compress(policy)(
-    r -> Response.text(200, s"${r.text}|${r.header("Content-Encoding")}|${r.header("Content-Length")}")
+    r -> Response.text(
+      200,
+      s"${r.text}|${r.header("Content-Encoding")}|${r.header("Content-Length")}",
+    )
   )
   val answer = h(ServerRequest("POST", "/", headers, body))
   if answer.status == 200 then answer.text else s"${answer.status} ${answer.header("Accept-Encoding")}"
@@ -108,8 +119,11 @@ exchange(server: TcpServer, head: string, body: Array[byte] = Array.empty[byte](
 
 // Where the head of a reply ends: the index just past its empty line.
 headEnd(reply: Array[byte], from: int = 0) -> int
-  for i in from ..< reply.length - 3
-    if reply(i) == byte(13) && reply(i + 1) == byte(10) && reply(i + 2) == byte(13) && reply(i + 3) == byte(10)
+  for i in from..<reply.length - 3
+    if (reply(i) == byte(13)
+        and reply(i + 1) == byte(10)
+        and reply(i + 2) == byte(13)
+        and reply(i + 3) == byte(10))
       return i + 4
   fail("no end of the head")
 
@@ -146,7 +160,7 @@ joinedAll(parts: Vector[Array[byte]]) -> Array[byte]
 // The head of a `GET` for `target` closing its connection, with the header lines `extra`.
 getHead(
     target: string,
-    extra: string = ""
+    extra: string = "",
 ) -> string = s"GET $target HTTP/1.1\r\nHost: t\r\nConnection: close\r\n$extra\r\n"
 
 // The head of a `POST` of `body` to `target` closing its connection, with the header lines `extra`.
@@ -156,7 +170,7 @@ postHead(target: string, body: Array[byte], extra: string) -> string =
 // `n` in lower-case hexadecimal.
 hex(n: int) -> string
   val digits = "0123456789abcdef"
-  if n < 16 then digits.slice(n, n + 1) else hex(n / 16) + digits.slice(n % 16, n % 16 + 1)
+  if n < 16 then digits.slice(n, n + 1) else hex(n / 16) + digits.slice(n rem 16, n rem 16 + 1)
 
 // `body` as chunks of `size` bytes and the empty one that ends them.
 chunked(body: Array[byte], size: int) -> Array[byte]

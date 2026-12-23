@@ -5,7 +5,17 @@ module dev.turbineserver.compress
 // content codings are `gzip` and `deflate` (the zlib format, as RFC 9110 defines it), whose bytes
 // `avin.compress` makes and reads.
 
-import avin.compress.{CompressError, Encoder, Format, Gzip, Zlib, compress as packed, decompress, defaultLevel}
+import avin.compress.{
+  CompressError,
+  Encoder,
+  Format,
+  Gzip,
+  Zlib,
+  compress as packed,
+  decompress,
+  defaultLevel,
+}
+
 import avin.io.{ByteWriter, IoError}
 import avin.net.http.{Handler, Response, ServerRequest, StreamedBody, plainError}
 import dev.turbineserver.turbine.Middleware
@@ -48,11 +58,13 @@ class Compression(
     val minBytes: int = 1024,
     val maxDecodedBytes: long = 1048576,
     val decodesRequests: bool = true,
-    private val compressible: @sendable (string) -> bool = compressibleType
+    private val compressible: @sendable (string) -> bool = compressibleType,
 ): Sendable
-  if !(0 <= level <= 9) then fail(s"a compression level of $level: it is 0 to 9")
+  if not (0 <= level <= 9) then fail(s"a compression level of $level: it is 0 to 9")
   if minBytes < 0 then fail(s"a compression threshold of $minBytes bytes: it is at least zero")
-  if maxDecodedBytes < 0 then fail(s"a decompression limit of $maxDecodedBytes bytes: it is at least zero")
+  if maxDecodedBytes < 0 then fail(
+    s"a decompression limit of $maxDecodedBytes bytes: it is at least zero"
+  )
 
   // Whether a response of the media type `contentType` (lower case, without its parameters) is
   // worth compressing under this policy.
@@ -60,7 +72,9 @@ class Compression(
 
 // The middleware applying `policy` to every request it covers: in a router, every request under the
 // prefix the router is mounted at, those the route table answers `404` or `405` included.
-compress(policy: Compression = Compression()) -> Middleware = next -> request -> answer(policy, next, request)
+compress(
+    policy: Compression = Compression()
+) -> Middleware = next -> request -> answer(policy, next, request)
 
 // Whether a response of the media type `contentType` (lower case, without its parameters) is worth
 // compressing: false for the types whose content is compressed already, true for every other,
@@ -70,17 +84,20 @@ compress(policy: Compression = Compression()) -> Middleware = next -> request ->
 compressibleType(contentType: string) -> bool
   val t = contentType
   if t.startsWith("image/")
-    return t == "image/svg+xml" || t == "image/bmp" || t == "image/x-icon" || t == "image/vnd.microsoft.icon"
-  if t.startsWith("video/") || t.startsWith("audio/") then return false
-  if t.startsWith("font/") then return t == "font/ttf" || t == "font/otf"
-  !incompressibleTypes.contains(t)
+    return t == "image/svg+xml"
+      or t == "image/bmp"
+      or t == "image/x-icon"
+      or t == "image/vnd.microsoft.icon"
+  if t.startsWith("video/") or t.startsWith("audio/") then return false
+  if t.startsWith("font/") then return t == "font/ttf" or t == "font/otf"
+  not incompressibleTypes.contains(t)
 
 // The application types whose content is compressed already.
 private val incompressibleTypes: Vector[string] = [
-  "application/zip", "application/gzip", "application/x-gzip", "application/zstd", "application/x-bzip2",
-  "application/x-xz", "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed",
-  "application/x-compress", "application/pdf", "application/octet-stream", "application/epub+zip",
-  "application/font-woff"
+  "application/zip", "application/gzip", "application/x-gzip", "application/zstd",
+  "application/x-bzip2", "application/x-xz", "application/x-7z-compressed", "application/vnd.rar",
+  "application/x-rar-compressed", "application/x-compress", "application/pdf",
+  "application/octet-stream", "application/epub+zip", "application/font-woff"
 ]
 
 // `request` answered under `policy` around `next`.
@@ -97,32 +114,45 @@ private answer(policy: Compression, next: Handler, request: ServerRequest) -> Re
 private decoded(policy: Compression, request: ServerRequest) -> Result[ServerRequest, Response]
   val named = request.headers.filter(h -> h.0.equalsIgnoreCase("Content-Encoding"))
   if named.isEmpty then return Ok(request)
-  val codings = named.flatMap(h -> h.1.split(",")).map(c -> c.trim.toLower).filter(c -> !c.isEmpty && c != "identity")
+  val codings = named.flatMap(h -> h.1.split(",")).map(c -> c.trim.toLower).filter(
+    c -> not c.isEmpty and c != "identity"
+  )
   val plain = request.withoutHeader("Content-Encoding")
   if codings.isEmpty then return Ok(plain)
   val format = if codings.length > 1 then None else formatOf(codings(0))
   format match
     None -> Err(plainError(415).withHeader("Accept-Encoding", "gzip, deflate"))
     Some(f) ->
-      if request.bodyStreamed then return Ok(plain.withoutHeader("Content-Length").withBodyDecoded(f))
+      if request.bodyStreamed then return Ok(
+        plain.withoutHeader("Content-Length").withBodyDecoded(f)
+      )
       if request.body.length == 0 then return Ok(plain)
       decompress(request.body, f, policy.maxDecodedBytes) match
-        Ok(bytes) -> Ok(plain.withHeaderReplaced("Content-Length", bytes.length.toString()).withBody(bytes))
+        Ok(bytes) -> Ok(
+          plain.withHeaderReplaced("Content-Length", bytes.length.toString()).withBody(bytes)
+        )
         Err(CompressError.TooLarge(_)) -> Err(plainError(413))
         Err(_) -> Err(plainError(400))
 
 // `response` compressed as `choice` says, where it may be.
-private shaped(policy: Compression, request: ServerRequest, response: Response, choice: Choice) -> Response
-  if request.method == "HEAD" || response.upgraded.isDefined then return response
+private shaped(
+    policy: Compression,
+    request: ServerRequest,
+    response: Response,
+    choice: Choice,
+) -> Response
+  if request.method == "HEAD" or response.upgraded.isDefined then return response
   val status = response.status
-  if status < 200 || status == 204 || status == 206 || status == 304 then return response
-  if response.header("Content-Range").isDefined || response.header("Content-Encoding").isDefined then return response
+  if status < 200 or status == 204 or status == 206 or status == 304 then return response
+  if response.header("Content-Range").isDefined or response.header(
+    "Content-Encoding"
+  ).isDefined then return response
   if headerWords(response.headers, "Cache-Control").contains("no-transform") then return response
   val required = choice is Coded(_, true)
   val small = response.streamed match
     Some(body) -> body.length.exists(n -> n < long(policy.minBytes))
     None -> response.body.length < policy.minBytes
-  if (small || !policy.compresses(mediaType(response))) && !required then return response
+  if (small or not policy.compresses(mediaType(response))) and not required then return response
   val varied = withVary(response, "Accept-Encoding")
   choice match
     Coded(format, _) -> coded(policy, varied, format, required)
@@ -141,7 +171,7 @@ private coded(policy: Compression, response: Response, format: Format, required:
       Response(response.status, response.reason, headers, Array.empty[byte](), Some(streamed))
     None ->
       val bytes = packed(response.body, format, level)
-      if bytes.length >= response.body.length && !required then return response
+      if bytes.length >= response.body.length and not required then return response
       Response(response.status, response.reason, headers, bytes)
 
 // What a response is sent as: as the handler answered it, compressed into `format` (`required`
@@ -162,9 +192,9 @@ private chosen(header: Option[string]) -> Choice
   val gzipQ = qIn(entries, "gzip").orElse(qIn(entries, "x-gzip")).orElse(star).getOrElse(0)
   val deflateQ = qIn(entries, "deflate").orElse(star).getOrElse(0)
   val identityQ = qIn(entries, "identity").orElse(star).getOrElse(1000)
-  val (format, q) = if gzipQ > 0 && gzipQ >= deflateQ then (Gzip, gzipQ) else (Zlib, deflateQ)
-  if q > 0 && q >= identityQ then return Coded(format, identityQ == 0)
-  if q == 0 && identityQ == 0 then Unacceptable else Plain
+  val (format, q) = if gzipQ > 0 and gzipQ >= deflateQ then (Gzip, gzipQ) else (Zlib, deflateQ)
+  if q > 0 and q >= identityQ then return Coded(format, identityQ == 0)
+  if q == 0 and identityQ == 0 then Unacceptable else Plain
 
 // The codings an `Accept-Encoding` value names, in lower case, each with its q-value in thousandths.
 // An entry whose q-value is not one (`0` to `1`, with at most three decimals) is left out.
@@ -175,10 +205,10 @@ private acceptEntries(value: string) -> Vector[(string, int)]
     val name = parts(0).trim.toLower
     if name.isEmpty then continue
     var q: Option[int] = Some(1000)
-    for i in 1 ..< parts.length
+    for i in 1..<parts.length
       val param = parts(i).trim
       val eq = param.indexOf('=')
-      if eq > 0 && param.slice(0, eq).trim.toLower == "q"
+      if eq > 0 and param.slice(0, eq).trim.toLower == "q"
         q = qValue(param.slice(eq + 1, param.byteLength).trim)
     if q is Some(n) then out.addOne((name, n))
   out.toVector
@@ -192,26 +222,28 @@ private qIn(entries: Vector[(string, int)], name: string) -> Option[int]
 // A q-value (RFC 9110: `0`, `1`, or either with up to three decimals, `1`'s all zero) in
 // thousandths, or `None` where `text` is not one.
 private qValue(text: string) -> Option[int]
-  if text.isEmpty || text.byteLength > 5 then return None
+  if text.isEmpty or text.byteLength > 5 then return None
   val first = text.byteAt(0)
-  if first != byte(int('0')) && first != byte(int('1')) then return None
+  if first != byte(int('0')) and first != byte(int('1')) then return None
   val whole = if first == byte(int('1')) then 1000 else 0
   if text.byteLength == 1 then return Some(whole)
   if text.byteAt(1) != byte(int('.')) then return None
   var n = 0
   var scale = 100
-  for i in 2 ..< text.byteLength
+  for i in 2..<text.byteLength
     val c = int(text.byteAt(i)) - int('0')
-    if !(0 <= c <= 9) then return None
+    if not (0 <= c <= 9) then return None
     n += c * scale
     scale = scale / 10
-  if whole == 1000 && n > 0 then return None
+  if whole == 1000 and n > 0 then return None
   Some(whole + n)
 
 // The format a request's content coding `name` is decompressed from, or `None` for one the server
 // does not decompress.
 private formatOf(name: string) -> Option[Format] =
-  if name == "gzip" || name == "x-gzip" then Some(Gzip) else if name == "deflate" then Some(Zlib) else None
+  if name == "gzip" or name == "x-gzip" then Some(
+    Gzip
+  ) else if name == "deflate" then Some(Zlib) else None
 
 // The name of the content coding `format` is.
 private codingName(format: Format) -> string = format match
@@ -225,7 +257,7 @@ private codedHeaders(headers: Vector[(string, string)], format: Format) -> Vecto
   val out = Buffer[(string, string)]()
   for (name, value) in headers
     if name.equalsIgnoreCase("Content-Length") then continue
-    if name.equalsIgnoreCase("ETag") && !value.startsWith("W/")
+    if name.equalsIgnoreCase("ETag") and not value.startsWith("W/")
       out.addOne((name, s"W/$value"))
     else
       out.addOne((name, value))
@@ -238,7 +270,9 @@ private mediaType(response: Response) -> string =
 
 // The comma-separated words of the headers of `name`, in lower case.
 private headerWords(headers: Vector[(string, string)], name: string) -> Vector[string] =
-  headers.filter(h -> h.0.equalsIgnoreCase(name)).flatMap(h -> h.1.split(",")).map(w -> w.trim.toLower)
+  headers.filter(
+    h -> h.0.equalsIgnoreCase(name)
+  ).flatMap(h -> h.1.split(",")).map(w -> w.trim.toLower)
 
 // `response` with the header `name` in its `Vary`: added to the value the handler set, or made the
 // value where it set none. A `Vary` already naming it, or `*`, is left as it is.
@@ -246,8 +280,8 @@ private withVary(response: Response, name: string) -> Response
   val existing = response.headers.filter(h -> h.0.equalsIgnoreCase("Vary"))
   if existing.isEmpty then return response.withHeader("Vary", name)
   val names = existing.flatMap(h -> h.1.split(",").map(n -> n.trim))
-  if names.exists(n -> n == "*" || n.equalsIgnoreCase(name)) then return response
-  val others = response.headers.filter(h -> !h.0.equalsIgnoreCase("Vary"))
+  if names.exists(n -> n == "*" or n.equalsIgnoreCase(name)) then return response
+  val others = response.headers.filter(h -> not h.0.equalsIgnoreCase("Vary"))
   val merged = existing.map(h -> h.1).mkString(", ") + s", $name"
   Response(
     response.status,
@@ -255,7 +289,7 @@ private withVary(response: Response, name: string) -> Response
     others :+ ("Vary", merged),
     response.body,
     response.streamed,
-    response.upgraded
+    response.upgraded,
   )
 
 // A writer that compresses each write and sends at once the compressed bytes for everything written
