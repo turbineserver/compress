@@ -9,7 +9,7 @@ coding of their own.
 
 ```hocon
 dependencies {
-  compress { git = "github.com/turbineserver/compress", version = "0.0.4" }
+  compress { git = "github.com/turbineserver/compress", version = "0.0.5" }
 }
 ```
 
@@ -91,7 +91,8 @@ once, and sent chunked, so server-sent events still arrive one by one.
 `maxDecodedBytes`, its `Content-Encoding` dropped and its `Content-Length` made the decompressed
 length; a corrupt or truncated one is answered `400`, one past the limit `413`, and the handler is not
 called. A streamed body is decompressed as the handler reads it, within the limit the handler gives
-`bodyReader`. `identity` is dropped; any other coding, or more than one, is answered `415` with
+`bodyReader`, and the server refuses one past that limit or corrupt, its reason for doing so the
+body of the response under `plainErrors`. `identity` is dropped; any other coding, or more than one, is answered `415` with
 `Accept-Encoding: gzip, deflate`.
 
 ## Where it applies

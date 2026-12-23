@@ -424,17 +424,15 @@ servedRequests()
     ),
     "read 10000 bytes, sum 832",
   )
-  val tooLarge = "HTTP/1.1 413 Content Too Large|Content-Type: text/plain; charset=utf-8|Content-Length: 18|Connection: close||"
-  assertEq(
-    headOf(
-      exchange(
-        server,
-        postHead("/api/upload?limit=9999", bytes, "Content-Encoding: gzip\r\n"),
-        bytes,
-      )
-    ),
-    tooLarge,
+  val tooLarge = "HTTP/1.1 413 Content Too Large|Content-Type: text/plain; charset=utf-8|Content-Length: 54|Connection: close||"
+  val past = exchange(
+    server,
+    postHead("/api/upload?limit=9999", bytes, "Content-Encoding: gzip\r\n"),
+    bytes,
   )
+  assertEq(headOf(past), tooLarge)
+  // The body is the server's reason for refusing.
+  assertEq(bodyOf(past), "the decompressed body is over the limit of 9999 bytes\n")
   val bomb = gzip(Array.fill(5000000, byte(0)), 9)
   assertEq(bomb.length < 10000, true)
   assertEq(
@@ -445,18 +443,17 @@ servedRequests()
         bomb,
       )
     ),
-    tooLarge,
+    tooLarge.replace("Content-Length: 54", "Content-Length: 57"),
   )
-  val badRequest = "HTTP/1.1 400 Bad Request|Content-Type: text/plain; charset=utf-8|Content-Length: 12|Connection: close||"
+  val badRequest = "HTTP/1.1 400 Bad Request|Content-Type: text/plain; charset=utf-8|Content-Length: 29|Connection: close||"
   val cut = bytes.slice(0, bytes.length - 5)
-  assertEq(
-    headOf(exchange(server, postHead("/api/upload", cut, "Content-Encoding: gzip\r\n"), cut)),
-    badRequest,
-  )
   val corrupt = data.slice(0, 100)
-  assertEq(
-    headOf(
-      exchange(server, postHead("/api/upload", corrupt, "Content-Encoding: gzip\r\n"), corrupt)
-    ),
-    badRequest,
+  val cutReply = exchange(server, postHead("/api/upload", cut, "Content-Encoding: gzip\r\n"), cut)
+  val corruptReply = exchange(
+    server,
+    postHead("/api/upload", corrupt, "Content-Encoding: gzip\r\n"),
+    corrupt,
   )
+  for reply in [cutReply, corruptReply]
+    assertEq(headOf(reply), badRequest)
+    assertEq(bodyOf(reply), "the body does not decompress\n")

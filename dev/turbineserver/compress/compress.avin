@@ -129,7 +129,7 @@ private decoded(policy: Compression, request: ServerRequest) -> Result[ServerReq
       if request.body.length == 0 then return Ok(plain)
       decompress(request.body, f, policy.maxDecodedBytes) match
         Ok(bytes) -> Ok(
-          plain.withHeaderReplaced("Content-Length", bytes.length.toString()).withBody(bytes)
+          plain.withHeaderReplaced("Content-Length", bytes.length.toString).withBody(bytes)
         )
         Err(CompressError.TooLarge(_)) -> Err(plainError(413))
         Err(_) -> Err(plainError(400))
