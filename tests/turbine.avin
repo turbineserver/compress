@@ -96,13 +96,15 @@ coveredAnswers(app: (Counter) -> Router)
   val required = table.handle(accepting("gzip, identity;q=0", "/api/nothing"))
   assertEq(s"${required.status} ${required.header("Content-Encoding")}", "404 Some(gzip)")
   // A request body is decompressed for the route.
-  val stored = table.handle(
-    ServerRequest("PUT", "/api/items/7", [("Content-Encoding", "gzip")], gzip("posted".utf8))
-  )
+  val stored = table.handle(ServerRequest(
+    "PUT",
+    "/api/items/7",
+    [("Content-Encoding", "gzip")],
+    gzip("posted".utf8),
+  ))
   assertEq(stored.text, "posted|None|Some(6)")
-  val unknown = table.handle(
-    ServerRequest("PUT", "/api/items/7", [("Content-Encoding", "br")], "x".utf8)
-  )
+  val unknown =
+    table.handle(ServerRequest("PUT", "/api/items/7", [("Content-Encoding", "br")], "x".utf8))
   assertEq(s"${unknown.status} ${unknown.header("Accept-Encoding")}", "415 Some(gzip, deflate)")
 
 // What the app's table answers outside `/api`, for an app declared either way.
@@ -129,27 +131,19 @@ errorPageAnswers(app: (Counter) -> Router)
   assertEq(wrongMethod.header("Allow"), Some("PUT"))
   assertEq(summary(table.handle(accepting("gzip", "/nothing"))), "404 none - true")
 
-@test(
-  "routes inside the covered subtree are compressed, the table's `404` and `405` handled, in the block form"
-)
+@test("routes inside the covered subtree are compressed, the table's `404` and `405` handled, in the block form")
 blockCovered()
   coveredAnswers(blockApp)
 
-@test(
-  "routes inside the covered subtree are compressed, the table's `404` and `405` handled, in the builder form"
-)
+@test("routes inside the covered subtree are compressed, the table's `404` and `405` handled, in the builder form")
 builtCovered()
   coveredAnswers(builtApp)
 
-@test(
-  "routes and unmatched paths outside the covered subtree are left as they are, in the block form"
-)
+@test("routes and unmatched paths outside the covered subtree are left as they are, in the block form")
 blockOutside()
   outsideAnswers(blockApp)
 
-@test(
-  "routes and unmatched paths outside the covered subtree are left as they are, in the builder form"
-)
+@test("routes and unmatched paths outside the covered subtree are left as they are, in the builder form")
 builtOutside()
   outsideAnswers(builtApp)
 
@@ -158,24 +152,19 @@ largeErrorPages()
   errorPageAnswers(blockApp)
   errorPageAnswers(builtApp)
 
-@test(
-  "the block form and the builder form list the same routes, each covered by one middleware under `/api`"
-)
+@test("the block form and the builder form list the same routes, each covered by one middleware under `/api`")
 sameEndpoints()
   val block = compiled(blockApp(Counter()))
   val built = compiled(builtApp(Counter()))
-  val listing = (t: RouteTable) -> t.endpoints.map(
-    e -> s"${e.method} ${e.pattern} ${e.middleware.size}"
-  )
+  val listing = (t: RouteTable) -> t.endpoints.map(e ->
+    s"${e.method} ${e.pattern} ${e.middleware.size}")
   assertEq(
     listing(block),
     ["GET /health 0", "GET /api/items 1", "PUT /api/items/:id 1", "GET /api/small 1"],
   )
   assertEq(listing(built), listing(block))
 
-@test(
-  "a router mounted at `/` covers its routes and their `405`, but a `404` runs only the parent's middleware"
-)
+@test("a router mounted at `/` covers its routes and their `405`, but a `404` runs only the parent's middleware")
 mountedAtRoot()
   val counter = Counter()
   val inner = router
@@ -206,10 +195,8 @@ mountedAtRoot()
   )
 
 // The pieces `/api/stream` writes.
-val pieces: Vector[string] = Vector.tabulate(
-  40,
-  i -> s"piece $i of the stream, ${"padding ".repeat(i)}\n",
-)
+val pieces: Vector[string] =
+  Vector.tabulate(40, i -> s"piece $i of the stream, ${"padding ".repeat(i)}\n")
 
 // Reads the body a piece of `size` at a time within `limit` and answers its length and a sum of its
 // bytes; a failed read is answered by the server, whatever this answers.
@@ -261,9 +248,7 @@ started() -> TcpServer = http.serve(
   streamsBody = r -> r.path == "/api/upload",
 ).ok.get
 
-@test(
-  "through a server: buffered responses compressed on the wire, the client decompressing, HEAD and 406"
-)
+@test("through a server: buffered responses compressed on the wire, the client decompressing, HEAD and 406")
 servedBuffered()
   val server = started()
   defer server.shutdown()
@@ -278,16 +263,14 @@ servedBuffered()
     s"${plain.text == big} ${plain.header("Content-Encoding")} ${plain.header("Content-Length")}",
     "true None Some(2400)",
   )
-  val raw = orFail(
-    http.send(Request("GET", s"$base/api/big").withHeader("Accept-Encoding", "deflate"))
-  )
+  val raw =
+    orFail(http.send(Request("GET", s"$base/api/big").withHeader("Accept-Encoding", "deflate")))
   assertEq(
     s"${raw.header("Content-Encoding")} ${textOfBytes(orFail(decompress(raw.body, Zlib))) == big}",
     "Some(deflate) true",
   )
-  val outside = orFail(
-    http.send(Request("GET", s"$base/plain").withHeader("Accept-Encoding", "gzip"))
-  )
+  val outside =
+    orFail(http.send(Request("GET", s"$base/plain").withHeader("Accept-Encoding", "gzip")))
   assertEq(
     s"${outside.header("Content-Encoding")} ${outside.header("Vary")} ${outside.text == big}",
     "None None true",
@@ -301,12 +284,10 @@ servedBuffered()
   )
   assertEq(textOfBytes(orFail(gunzip(wire.slice(headEnd(wire), wire.length)))), big)
   assertEq(
-    headOf(
-      exchange(
-        server,
-        "HEAD /api/big HTTP/1.1\r\nHost: t\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n",
-      )
-    ),
+    headOf(exchange(
+      server,
+      "HEAD /api/big HTTP/1.1\r\nHost: t\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n",
+    )),
     "HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 2400|Connection: close||",
   )
   assertEq(
@@ -318,9 +299,7 @@ servedBuffered()
     "HTTP/1.1 404 Not Found|Content-Type: text/plain; charset=utf-8|Content-Length: 10|Connection: close||",
   )
 
-@test(
-  "through a server: a streamed response stays streamed, each write a chunk that decompresses at once"
-)
+@test("through a server: a streamed response stays streamed, each write a chunk that decompresses at once")
 servedStreamed()
   val server = started()
   defer server.shutdown()
@@ -382,13 +361,10 @@ servedRequests()
     bodyOf(exchange(server, postHead("/api/echo", posted, "Content-Encoding: gzip\r\n"), posted)),
     "None posted text, ℵ₀",
   )
-  val viaRequest = orFail(
-    http.send(
-      Request("POST", s"$base/api/echo").withBody(
-        packed("by the client".utf8, Zlib)
-      ).withHeader("Content-Encoding", "deflate")
-    )
-  )
+  val viaRequest = orFail(http.send(Request("POST", s"$base/api/echo").withBody(packed(
+    "by the client".utf8,
+    Zlib,
+  )).withHeader("Content-Encoding", "deflate")))
   assertEq(viaRequest.text, "None by the client")
   assertEq(
     headOf(exchange(server, postHead("/api/echo", posted, "Content-Encoding: br\r\n"), posted)),
@@ -415,45 +391,35 @@ servedRequests()
     "read 10000 bytes, sum 832",
   )
   assertEq(
-    bodyOf(
-      exchange(
-        server,
-        postHead("/api/upload?limit=10000", bytes, "Content-Encoding: gzip\r\n"),
-        bytes,
-      )
-    ),
+    bodyOf(exchange(
+      server,
+      postHead("/api/upload?limit=10000", bytes, "Content-Encoding: gzip\r\n"),
+      bytes,
+    )),
     "read 10000 bytes, sum 832",
   )
   val tooLarge = "HTTP/1.1 413 Content Too Large|Content-Type: text/plain; charset=utf-8|Content-Length: 54|Connection: close||"
-  val past = exchange(
-    server,
-    postHead("/api/upload?limit=9999", bytes, "Content-Encoding: gzip\r\n"),
-    bytes,
-  )
+  val past =
+    exchange(server, postHead("/api/upload?limit=9999", bytes, "Content-Encoding: gzip\r\n"), bytes)
   assertEq(headOf(past), tooLarge)
   // The body is the server's reason for refusing.
   assertEq(bodyOf(past), "the decompressed body is over the limit of 9999 bytes\n")
   val bomb = gzip(Array.fill(5000000, byte(0)), 9)
   assertEq(bomb.length < 10000, true)
   assertEq(
-    headOf(
-      exchange(
-        server,
-        postHead("/api/upload?limit=1000000&size=65536", bomb, "Content-Encoding: gzip\r\n"),
-        bomb,
-      )
-    ),
+    headOf(exchange(
+      server,
+      postHead("/api/upload?limit=1000000&size=65536", bomb, "Content-Encoding: gzip\r\n"),
+      bomb,
+    )),
     tooLarge.replace("Content-Length: 54", "Content-Length: 57"),
   )
   val badRequest = "HTTP/1.1 400 Bad Request|Content-Type: text/plain; charset=utf-8|Content-Length: 29|Connection: close||"
   val cut = bytes.slice(0, bytes.length - 5)
   val corrupt = data.slice(0, 100)
   val cutReply = exchange(server, postHead("/api/upload", cut, "Content-Encoding: gzip\r\n"), cut)
-  val corruptReply = exchange(
-    server,
-    postHead("/api/upload", corrupt, "Content-Encoding: gzip\r\n"),
-    corrupt,
-  )
+  val corruptReply =
+    exchange(server, postHead("/api/upload", corrupt, "Content-Encoding: gzip\r\n"), corrupt)
   for reply in [cutReply, corruptReply]
     assertEq(headOf(reply), badRequest)
     assertEq(bodyOf(reply), "the body does not decompress\n")

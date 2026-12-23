@@ -51,10 +51,8 @@ asking(
   ServerRequest(method, target, headers)
 
 // A `GET` for `target` sending `Accept-Encoding: accept`.
-accepting(accept: string, target: string = "/") -> ServerRequest = asking(
-  [("Accept-Encoding", accept)],
-  target = target,
-)
+accepting(accept: string, target: string = "/") -> ServerRequest =
+  asking([("Accept-Encoding", accept)], target = target)
 
 // The body of `response` decompressed as its `Content-Encoding` says, as text.
 decodedText(response: Response) -> string = response.header("Content-Encoding") match
@@ -89,14 +87,13 @@ received(
     body: Array[byte],
     policy: Compression = Compression(),
 ) -> string
-  val h = compress(policy)(
-    r -> Response.text(
-      200,
-      s"${r.text}|${r.header("Content-Encoding")}|${r.header("Content-Length")}",
-    )
-  )
+  val h = compress(policy)(r ->
+    Response.text(200, s"${r.text}|${r.header("Content-Encoding")}|${r.header("Content-Length")}"))
   val answer = h(ServerRequest("POST", "/", headers, body))
-  if answer.status == 200 then answer.text else s"${answer.status} ${answer.header("Accept-Encoding")}"
+  if answer.status == 200
+    answer.text
+  else
+    s"${answer.status} ${answer.header("Accept-Encoding")}"
 
 // Everything the server sends on `c` until it closes.
 rest(c: TcpStream) -> Array[byte]
@@ -128,9 +125,8 @@ headEnd(reply: Array[byte], from: int = 0) -> int
   fail("no end of the head")
 
 // The head of the reply beginning at `from`, its line ends written `|`.
-headOf(reply: Array[byte], from: int = 0) -> string = textOfBytes(
-  reply.slice(from, headEnd(reply, from))
-).replace("\r\n", "|")
+headOf(reply: Array[byte], from: int = 0) -> string =
+  textOfBytes(reply.slice(from, headEnd(reply, from))).replace("\r\n", "|")
 
 // The body of a reply that is not chunked, as text.
 bodyOf(reply: Array[byte]) -> string = textOfBytes(reply.slice(headEnd(reply), reply.length))
