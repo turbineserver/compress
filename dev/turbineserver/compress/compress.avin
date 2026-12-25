@@ -285,7 +285,10 @@ private mediaType(response: Response) -> string =
 
 // The comma-separated words of the headers of `name`, in lower case.
 private headerWords(headers: Vector[(string, string)], name: string) -> Vector[string] =
-  headers.filter(h -> h.0.equalsIgnoreCase(name)).flatMap(h -> h.1.split(",")).map(w -> w.trim.toLower)
+  headers
+    .filter(h -> h.0.equalsIgnoreCase(name))
+    .flatMap(h -> h.1.split(","))
+    .map(w -> w.trim.toLower)
 
 // `response` with the header `name` in its `Vary`: added to the value the handler set, or made the
 // value where it set none. A `Vary` already naming it, or `*`, is left as it is.

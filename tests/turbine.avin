@@ -170,11 +170,15 @@ blockCovered()
 builtCovered()
   coveredAnswers(builtApp)
 
-@test("routes and unmatched paths outside the covered subtree are left as they are, in the block form")
+@test(
+  "routes and unmatched paths outside the covered subtree are left as they are, in the block form"
+)
 blockOutside()
   outsideAnswers(blockApp)
 
-@test("routes and unmatched paths outside the covered subtree are left as they are, in the builder form")
+@test(
+  "routes and unmatched paths outside the covered subtree are left as they are, in the builder form"
+)
 builtOutside()
   outsideAnswers(builtApp)
 
@@ -397,10 +401,9 @@ servedRequests()
     bodyOf(exchange(server, postHead("/api/echo", posted, "Content-Encoding: gzip\r\n"), posted)),
     "None posted text, ℵ₀",
   )
-  val viaRequest = orFail(http.send(Request("POST", s"$base/api/echo").withBody(packed(
-    "by the client".utf8,
-    Zlib,
-  )).withHeader("Content-Encoding", "deflate")))
+  val viaRequest = orFail(http.send(Request("POST", s"$base/api/echo").withBody(
+    packed("by the client".utf8, Zlib)
+  ).withHeader("Content-Encoding", "deflate")))
   assertEq(viaRequest.text, "None by the client")
   val unknown = exchange(server, postHead("/api/echo", posted, "Content-Encoding: br\r\n"), posted)
   assertEq(

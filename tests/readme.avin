@@ -24,10 +24,10 @@ val readmeBuiltApp = router()
   .get("/health", _ -> Response.text(200, "ok"))
   .mount(
     "/api",
-    router().use(compress(Compression(minBytes = 512))).get(
-      "/report",
-      readmeReport,
-    ).post("/upload", readmeUpload),
+    router().use(compress(Compression(minBytes = 512))).get("/report", readmeReport).post(
+      "/upload",
+      readmeUpload,
+    ),
   )
 
 val readmeReportText = "[" + "1, ".repeat(400) + "1]"
@@ -67,10 +67,11 @@ readmeServe()
     "Some(gzip) Some(Accept-Encoding) true",
   )
   assertEq(orFail(http.get(base + "/api/report")).text, readmeReportText)
-  val sent = orFail(http.send(Request(
-    "POST",
-    base + "/api/upload",
-  ).withBody(gzip("x".repeat(3000).utf8)).withHeader("Content-Encoding", "gzip")))
+  val sent = orFail(http.send(
+    Request("POST", base + "/api/upload").withBody(gzip("x".repeat(3000).utf8)).withHeader(
+      "Content-Encoding", "gzip"
+    )
+  ))
   assertEq(sent.text, "received 3000 bytes")
   assertEq(orFail(http.get(base + "/health")).header("Vary"), None)
 
@@ -79,7 +80,9 @@ readmeForms()
   readmeAnswers(readmeApp.compile().ok.get)
   readmeAnswers(readmeBuiltApp.compile().ok.get)
 
-@test("the README's policy rules: the defaults, `compresses`, `compressibleType`, 406, left alone, ETag")
+@test(
+  "the README's policy rules: the defaults, `compresses`, `compressibleType`, 406, left alone, ETag"
+)
 readmePolicyRules()
   val d = Compression()
   assertEq(
