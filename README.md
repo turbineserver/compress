@@ -9,7 +9,7 @@ coding of their own.
 
 ```hocon
 dependencies {
-  compress { git = "github.com/turbineserver/compress", version = "0.0.6" }
+  compress { git = "github.com/turbineserver/compress", version = "0.0.7" }
 }
 ```
 
